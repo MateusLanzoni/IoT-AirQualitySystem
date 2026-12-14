@@ -333,7 +333,7 @@ def _normalize_room_id(value: str | None) -> str | None:
     return value
 
 
-def _load_thingspeak_rooms() -> list[dict[str, Any]]:
+def _load_thingspeak_rooms(active_room_id: str | None = None) -> list[dict[str, Any]]:
     config_path = get_adaptor_config_path()
     if not config_path.is_file():
         return []
@@ -348,8 +348,14 @@ def _load_thingspeak_rooms() -> list[dict[str, Any]]:
     for channel in config.get("channels", []) or []:
         fields = channel.get("fields", {}) or {}
         field_values = [value for value in fields.values() if isinstance(value, str)]
-        source_topic = next((value for value in field_values if value.startswith("airguard/")), None)
-        room_id = _normalize_room_id(source_topic)
+        source_topic_template = next((value for value in field_values if value.startswith("airguard/")), None)
+        has_room_template = bool(source_topic_template and "{room_id}" in source_topic_template)
+        room_id = active_room_id or get_default_room_id() if has_room_template else _normalize_room_id(source_topic_template)
+        source_topic = (
+            source_topic_template.format(room_id=room_id)
+            if source_topic_template and has_room_template and room_id
+            else source_topic_template
+        )
         kind = "command" if any("/command/" in value for value in field_values) else "telemetry"
         discovery.append(
             {
@@ -358,7 +364,12 @@ def _load_thingspeak_rooms() -> list[dict[str, Any]]:
                 "channel_id": channel.get("channel_id"),
                 "source_topic": source_topic,
                 "fields": [
-                    {"field": name, "topic": topic}
+                    {
+                        "field": name,
+                        "topic": topic.format(room_id=room_id)
+                        if "{room_id}" in topic and room_id
+                        else topic,
+                    }
                     for name, topic in fields.items()
                     if isinstance(topic, str)
                 ],
@@ -416,7 +427,10 @@ async def _enrich_thingspeak_rooms(
             enriched.append(item)
             continue
         if room_id not in history_by_room:
-            history_by_room[room_id] = await _fetch_room_history(room_id, adaptor_url)
+            history = await _fetch_room_history(room_id, adaptor_url)
+            if not history:
+                history = await _fetch_room_history(room_id, adaptor_url, lookback_hours=365 * 24)
+            history_by_room[room_id] = history
 
         history = history_by_room.get(room_id, [])
         fields: list[dict[str, Any]] = []
@@ -680,7 +694,8 @@ def _label_thingspeak_fields(channels: list[dict[str, Any]], devices: list[dict[
         fields = []
         for field in item.get("telemetry") or item.get("fields", []):
             topic = field.get("topic") or ""
-            device_key = topic.rsplit("/", 1)[-1] if "/device/" in topic else None
+            topic_parts = topic.split("/")
+            device_key = topic_parts[-1] if len(topic_parts) >= 4 else None
             device = devices_by_key.get(device_key) if device_key else None
             if device:
                 label = DEVICE_CLASS_LABELS.get(device.get("device_class"), device.get("device_class"))
@@ -689,7 +704,8 @@ def _label_thingspeak_fields(channels: list[dict[str, Any]], devices: list[dict[
             elif device_key:
                 label, unit = device_key, ""
             else:
-                label, unit = "Room id", ""
+                label = "Room id" if field.get("field") == "field1" else field.get("field", "Field")
+                unit = ""
             fields.append({
                 **field,
                 "label": label,
@@ -718,7 +734,7 @@ async def _collect_snapshot(room_id: str) -> dict[str, Any]:
     services = await _fetch_json(f"{service_urls['catalog']}/services")
     decision = await _fetch_json(f"{service_urls['decision']}/status")
     thingspeak_rooms = await _enrich_thingspeak_rooms(
-        _load_thingspeak_rooms(), service_urls["adaptor"]
+        _load_thingspeak_rooms(room_id), service_urls["adaptor"]
     )
 
     # `or` rather than a .get() default: services answer {"data": null} for unknown ids.
@@ -739,7 +755,7 @@ async def _collect_snapshot(room_id: str) -> dict[str, Any]:
         history = await _fetch_json(recent_history_url)
 
         if not history:
-            broad_start = end - timedelta(days=30)
+            broad_start = end - timedelta(days=365)
             broad_history_url = (
                 f"{service_urls['adaptor']}/api/v1/history"
                 f"?roomid={room_id}&starttime={broad_start.strftime('%Y-%m-%dT%H:%M:%SZ')}&endtime={end.strftime('%Y-%m-%dT%H:%M:%SZ')}"
@@ -755,6 +771,11 @@ async def _collect_snapshot(room_id: str) -> dict[str, Any]:
     latest = _build_latest_sample(telemetry)
     metric_cards = _build_metric_cards(telemetry, prediction_data)
     updated_at = max((card["updated_at"] for card in metric_cards if card["updated_at"]), default=None)
+    latest_reading_time = _parse_time(updated_at)
+    reading_is_stale = bool(
+        latest_reading_time
+        and datetime.now(timezone.utc) - latest_reading_time > timedelta(hours=1)
+    )
 
     status_cards = {
         "catalog": {"label": "Catalog", "status": "online" if catalog_health else "offline"},
@@ -777,6 +798,7 @@ async def _collect_snapshot(room_id: str) -> dict[str, Any]:
         "latest": latest,
         "metric_cards": metric_cards,
         "has_readings": any(card["has_value"] for card in metric_cards),
+        "reading_is_stale": reading_is_stale,
         "device_rows": _build_device_rows(room_data, decision_data, room_id, metric_cards),
         "policy_rows": _build_policy_rows(room_data, metric_cards),
         "updated_at": updated_at,
@@ -879,7 +901,7 @@ async def snapshot(room_id: str | None = None):
 
 @app.get("/api/thingspeak-rooms")
 async def thingspeak_rooms():
-    rooms = _load_thingspeak_rooms()
+    rooms = _load_thingspeak_rooms(get_default_room_id())
     return JSONResponse({"count": len(rooms), "rooms": rooms})
 
 
@@ -887,7 +909,7 @@ async def thingspeak_rooms():
 async def thingspeak_room_telemetry(room_id: str):
     _reload_runtime_env()
     service_urls = get_service_urls()
-    rooms = [room for room in _load_thingspeak_rooms() if room.get("room_id") == room_id]
+    rooms = [room for room in _load_thingspeak_rooms(room_id) if room.get("room_id") == room_id]
     enriched = await _enrich_thingspeak_rooms(rooms, service_urls["adaptor"])
     return JSONResponse({"room_id": room_id, "rooms": enriched})
 

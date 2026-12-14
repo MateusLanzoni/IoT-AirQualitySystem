@@ -166,6 +166,8 @@
   <div class="notice warn">Room <strong>{{ room_id }}</strong> doesn't exist in the catalog, so there's no data to show. Pick another room above{% if is_admin %} or add it on the <a href="/admin/management#rooms">Management</a> page{% endif %}.</div>
   {% elif not has_readings %}
   <div class="notice warn">No readings for <strong>{{ room_id }}</strong> yet. Readings appear once a sensor in this room publishes data and a ThingSpeak channel for it is configured in the adaptor.</div>
+  {% elif reading_is_stale %}
+  <div class="notice warn">Showing the latest available stored readings from <strong>{{ m.when(updated_at) }}</strong>. No new readings have arrived in the past hour.</div>
   {% endif %}
 
   <section class="metrics">
@@ -305,7 +307,7 @@
       <div class="channel-head">
         <h3>Channel {{ channel.channel_id }}</h3>
         <span class="badge {{ 'active' if channel.kind == 'telemetry' else '' }}">{{ channel.kind|title }}</span>
-        <span class="muted small">Room {{ channel.room_id }}{% if channel.kind == 'telemetry' %} · {{ channel.history_points }} points in the last 24 h{% endif %}</span>
+        <span class="muted small">Room {{ channel.room_id }}{% if channel.kind == 'telemetry' %} · {{ channel.history_points }} stored points{% endif %}</span>
       </div>
       <div class="fields{{ ' topics' if channel.kind != 'telemetry' }}">
         {% for field in channel.labelled_fields %}

@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import threading
+from pathlib import Path
 
 import cherrypy
 import yaml
@@ -20,8 +21,9 @@ logger = logging.getLogger(__name__)
 
 def load_config() -> dict:
     """Load configuration from config.yaml."""
+    load_env_file(Path(__file__).resolve().parent / ".env")
     with open("components/adaptor/config.yaml", "r") as f:
-        return yaml.safe_load(f)
+        return expand_env_values(yaml.safe_load(f))
 
 
 class BackgroundTaskManager:

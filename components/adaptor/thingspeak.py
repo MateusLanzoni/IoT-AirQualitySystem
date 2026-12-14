@@ -19,7 +19,7 @@ class ThingSpeakProvider(BaseTimeSeriesStorage):
                 continue
 
             for topic in fields.values():
-                if isinstance(topic, str) and room_token in topic:
+                if isinstance(topic, str) and room_token in topic.format(room_id=roomid):
                     return ch
 
         # No fallback to another room's channel: that would report its readings
@@ -59,6 +59,9 @@ class ThingSpeakProvider(BaseTimeSeriesStorage):
                 clean_data = []
 
                 for item in raw_data.get("feeds", []):
+                    if str(item.get("field1") or "") != roomid:
+                        continue
+
                     record = {"created_at": item.get("created_at")}
 
                     # Keep ThingSpeak field payload shape, e.g. field1, field2, ...

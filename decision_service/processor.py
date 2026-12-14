@@ -328,8 +328,10 @@ async def process_device_feedback(topic: str, payload: dict, mqtt_pub=None, conf
     else:
         return
 
-    reported_state = payload.get("state", "")
-    result = payload.get("result", "ok")  # new format has no "result" field; treat as ok; Compatible with legacy code, currently has no practical use
+    reported_state = payload.get("state", payload.get("value", ""))
+    result = payload.get("result")
+    if result is None:
+        result = "SUCCESS" if reported_state not in (None, "") else "ok"
     sm.handle_feedback(room_id, device_id, result, reported_state)
 
     # Command → feedback verification

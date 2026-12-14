@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict
 
 import cherrypy
@@ -33,10 +34,10 @@ def get_storage() -> BaseTimeSeriesStorage:
     return _storage_provider
 
 
-def _json_response(payload: Any, status: int = 200) -> str:
+def _json_response(payload: Any, status: int = 200) -> bytes:
     cherrypy.response.status = status
-    cherrypy.response.headers["Content-Type"] = "application/json"
-    return json.dumps(payload, ensure_ascii=False, default=str)
+    cherrypy.response.headers["Content-Type"] = "application/json; charset=utf-8"
+    return json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
 
 
 def _parse_datetime(value: str) -> datetime:
@@ -48,7 +49,9 @@ def _run_async(coro):
     return asyncio.run(coro)
 
 
-class HistoryController:
+class ApiV1Controller:
+    exposed = True
+
     def __init__(self, storage: BaseTimeSeriesStorage):
         self._storage = storage
 
@@ -74,17 +77,16 @@ class HistoryController:
         return _json_response(result)
 
 
-class ApiV1Controller:
-    def __init__(self, storage: BaseTimeSeriesStorage):
-        self.history = HistoryController(storage)
-
-
 class ApiController:
+    exposed = True
+
     def __init__(self, storage: BaseTimeSeriesStorage):
         self.v1 = ApiV1Controller(storage)
 
 
 class AdaptorAPI:
+    exposed = True
+
     def __init__(self, storage: BaseTimeSeriesStorage | None = None):
         self._storage = storage or get_storage()
         self.api = ApiController(self._storage)

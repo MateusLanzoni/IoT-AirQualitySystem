@@ -57,11 +57,12 @@ services:
       - SERVICE_URL=http://adaptor-service:8000
       - THINGSPEAK_WRITE_API_KEY=${THINGSPEAK_WRITE_API_KEY}
       - THINGSPEAK_READ_API_KEY=${THINGSPEAK_READ_API_KEY}
+      - THINGSPEAK_COMMAND_WRITE_API_KEY=${THINGSPEAK_COMMAND_WRITE_API_KEY}
     networks:
       - airguard-network
     restart: unless-stopped
     volumes:
-      - ./components/adaptor/config.yaml:/app/config.yaml:ro
+      - ./components/adaptor/config.yaml:/app/components/adaptor/config.yaml:ro
 
   dashboard-service:
     build:

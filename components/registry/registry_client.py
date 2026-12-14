@@ -1,13 +1,16 @@
+import asyncio
 import httpx
 import logging
 import os
 import socket
-import os
 
 logger = logging.getLogger(__name__)
 
 # Base URL for the Catalog Service.
-CATALOG_BASE_URL = os.getenv("CATALOG_BASE_URL", "http://catalog_service:8001")
+CATALOG_BASE_URL = os.getenv(
+    "CATALOG_SERVICE_URL",
+    os.getenv("CATALOG_BASE_URL", "http://catalog-service:8001"),
+)
 
 def get_local_ip():
     """Retrieve the container's routable IP address."""
@@ -34,7 +37,7 @@ class CatalogRegistry:
         payload = {
             "service_id": self.service_id,
             "service_name": "ThingSpeak_Adaptor",
-            "endpoint": self.service_url,
+            "endpoint": os.getenv("SERVICE_URL", f"http://{self.ip}:{self.port}"),
             "health_endpoint": "/health",
             "type": "adaptor"
         }

@@ -33,7 +33,8 @@ class AirguardActuator(ActuatorEntity):
 
     def _fire_state_changed(self):
         """internal method, fire state change event to bus after state is updated."""
-        device_type = self.device_class.value if self.device_class else "actuator"
+        device_class = self.entity_description.device_class
+        device_type = device_class.value if device_class else "actuator"
         changed_data = {
             "category": "actuator",
             "room_id": self.entity_description.room_id,

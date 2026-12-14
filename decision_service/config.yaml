@@ -7,7 +7,7 @@ mqtt:
   port: 1883
   client_id: "decision_service"
   topic_sensor: "airguard/+/telemetry/device/+"
-  topic_device_status: "airguard/+/state/device/+"
+  topic_device_status: "airguard/+/state/+/+"
   keepalive: 60
 
 services:

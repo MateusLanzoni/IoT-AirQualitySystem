@@ -35,22 +35,25 @@ class MQTTGateway:
         _LOGGER.info(f"Connected to internal bus at {self.broker}")
 
         # Connect to mosquitto (external MQTT broker)
-        try:
-            async with aiomqtt.Client(
-                hostname=self.broker
-            ) as client:
-                self.client = client
-                _LOGGER.info(f"Connected to MQTT Broker at {self.broker}")
+        while True:
+            try:
+                async with aiomqtt.Client(
+                    hostname=self.broker
+                ) as client:
+                    self.client = client
+                    _LOGGER.info(f"Connected to MQTT Broker at {self.broker}")
 
-                # Start listening to command topic
-                await self._listen_to_commands()
+                    # Start listening to command topic
+                    await self._listen_to_commands()
 
-        except aiomqtt.MqttError as e:
-            _LOGGER.error(f"Mosquitto connection error: {e}")
-            # Retry logic placeholder(for now I didn't implement)
-
-        except Exception as e:
-            _LOGGER.error(f"Error in MQTT Gateway: {e}")
+            except aiomqtt.MqttError as e:
+                _LOGGER.error(f"Mosquitto connection error: {e}")
+                await asyncio.sleep(5)
+            except Exception as e:
+                _LOGGER.error(f"Error in MQTT Gateway: {e}")
+                return
+            finally:
+                self.client = None
 
     # Outbound flow: internal event bus -> mosquitto( external )
     async def _on_state_changed(self, event):
@@ -147,7 +150,7 @@ class MQTTGateway:
                     f"Device: {validated_cmd.device_id}, Action: {validated_cmd.action}"
                 )
 
-                await self.bus.async_fire(EVENT_COMMAND_RECEIVED, cmd_dict)
+                self.bus.async_fire(EVENT_COMMAND_RECEIVED, cmd_dict)
 
             except json.JSONDecodeError:
                 _LOGGER.warning(f"Wrong formed JSON:{message.topic.value}")

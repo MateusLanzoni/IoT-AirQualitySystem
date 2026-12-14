@@ -10,7 +10,6 @@ import os
 from components.sensor.airguard_sensor import AirguardSensor
 from components.sensor import SensorEntityDescription, SensorDeviceClass
 from components.drivers.hardware import SensorDriver
-from components.drivers import sensor_value_config
 
 # Actuator
 from components.actuator.airguard_actuator import AirguardActuator
@@ -92,11 +91,16 @@ async def main():
     sensor_params_map = {s["device_class"]: s for s in sensor_config_data.get("sensors", [])}
 
     # Load configuration from YAML file ,later catalog from outside
-    catalog_url = os.getenv("CATALOG_BASE_URL", "http://catalog_service:8001")
+    catalog_url = os.getenv(
+        "CATALOG_SERVICE_URL",
+        os.getenv("CATALOG_BASE_URL", "http://catalog-service:8001"),
+    )
     all_devices = await get_devices_from_catalog(catalog_url)
-    if not all_devices:
-        _LOGGER.warning("Catalog unavailable or empty, falling back to local default devices.")
-        
+    while not all_devices:
+        _LOGGER.warning("Catalog has no devices yet; retrying in 5 seconds.")
+        await asyncio.sleep(5)
+        all_devices = await get_devices_from_catalog(catalog_url)
+
     # Separate sensors and actuators based on device_class
     sensors_config = [d for d in all_devices if d["category"] == "sensor"]
     actuators_config = [d for d in all_devices if d["category"] == "actuator"]
