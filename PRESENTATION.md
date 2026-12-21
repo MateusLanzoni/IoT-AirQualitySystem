@@ -879,7 +879,7 @@ python -m uvicorn main:app --port 8002
 
 # Terminal 4: Dashboard
 cd dashboard_service
-python -m uvicorn main:app --port 8501
+python main.py
 
 # Terminal 5: Sensor
 python main_sensor.py
@@ -916,7 +916,7 @@ python telegram_notifier/main.py
 | Tier | Technology | Role |
 |------|-----------|------|
 | **Messaging** | MQTT | Decoupled pub-sub communication |
-| **Backend** | FastAPI | Type-safe REST APIs |
+| **Backend** | CherryPy | REST APIs and dashboard routes |
 | **Storage** | SQLite (auth) + JSON (policies) | Lightweight persistence |
 | **Frontend** | HTML/CSS/Jinja2 | Responsive web interface |
 | **Cloud** | ThingSpeak | Time-series data + charts |

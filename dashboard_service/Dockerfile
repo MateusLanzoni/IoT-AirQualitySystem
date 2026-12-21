@@ -15,4 +15,4 @@ COPY dashboard_service/templates ./templates
 
 EXPOSE 8501
 
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8501"]
+CMD ["python", "main.py"]

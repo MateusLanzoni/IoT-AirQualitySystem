@@ -3,20 +3,17 @@ from __future__ import annotations
 import os
 import re
 import sys
-from contextlib import asynccontextmanager
+import json
+import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 from typing import Any
 
+import cherrypy
 import httpx
 import yaml
-import uvicorn
-from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
-from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, Field
-from starlette.middleware.sessions import SessionMiddleware
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -26,7 +23,64 @@ import auth_store
 from env_loader import load_env_file, parse_env_file, write_env_file
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-TEMPLATES = Jinja2Templates(directory=os.path.join(BASE_DIR, "templates"))
+class TemplateRenderer:
+    def __init__(self, directory: str):
+        self.env = Environment(
+            loader=FileSystemLoader(directory),
+            autoescape=select_autoescape(("html", "xml")),
+        )
+
+    def get_template(self, name: str):
+        return self.env.get_template(name)
+
+    def TemplateResponse(
+        self,
+        request: Any,
+        name: str,
+        context: dict[str, Any],
+        status_code: int = 200,
+    ) -> bytes:
+        return _html_response(name, context, status_code)
+
+
+class Request:
+    def __init__(self):
+        self.session = cherrypy.session
+
+
+def Form(default: Any = None) -> Any:
+    return default
+
+
+def JSONResponse(payload: Any, status_code: int = 200) -> bytes:
+    return _json_response(payload, status_code)
+
+
+class HTMLResponse:
+    pass
+
+
+class AdminEnvUpdate:
+    def __init__(self, payload: dict[str, Any]):
+        self.password = payload.get("password")
+        self.values = payload.get("values", {})
+
+
+def RedirectResponse(url: str, status_code: int = 303) -> None:
+    raise cherrypy.HTTPRedirect(url, status=status_code)
+
+
+class RouteRegistry:
+    def get(self, *args: Any, **kwargs: Any):
+        return lambda function: function
+
+    def post(self, *args: Any, **kwargs: Any):
+        return lambda function: function
+
+
+TEMPLATES = TemplateRenderer(os.path.join(BASE_DIR, "templates"))
+route_registry = RouteRegistry()
+LOGGER = logging.getLogger(__name__)
 
 ROOT_DOTENV_PATH = Path(
     os.getenv("ROOT_ENV_PATH", str(ROOT_DIR / ".env"))
@@ -92,16 +146,6 @@ POLICY_OPERATORS = {
 }
 
 
-class AdminEnvUpdate(BaseModel):
-    password: str = Field(min_length=1)
-    values: dict[str, str | None]
-
-
-class AdminUserCreate(BaseModel):
-    username: str = Field(min_length=1)
-    password: str = Field(min_length=1)
-
-
 ALLOWED_POLICY_OPERATORS = set(POLICY_OPERATORS)
 
 def get_service_urls() -> dict[str, str]:
@@ -126,33 +170,13 @@ def get_adaptor_config_path() -> Path:
     )
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    app.state.http = httpx.AsyncClient(timeout=8.0)
-    yield
-    await app.state.http.aclose()
-
-
-app = FastAPI(
-    title="AirGuard Dashboard",
-    version="1.0.0",
-    lifespan=lifespan,
-    docs_url="/docs",
-    redoc_url="/redoc",
-)
-app.add_middleware(
-    SessionMiddleware,
-    secret_key=SESSION_SECRET_KEY,
-    same_site="lax",
-    https_only=False,
-)
-
 auth_store.initialize_database(admin_username=DEFAULT_ADMIN_USERNAME, admin_password=ADMIN_PASSWORD)
 
 
 async def _fetch_json(url: str) -> dict[str, Any] | list[Any] | None:
     try:
-        response = await app.state.http.get(url)
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            response = await client.get(url)
         response.raise_for_status()
         return response.json()
     except Exception:
@@ -179,35 +203,64 @@ def _message_url(path: str, message: str | None = None, error: str | None = None
     return path
 
 
-def _get_current_user(request: Request) -> dict[str, Any] | None:
-    user_id = request.session.get("user_id")
+def _get_current_user() -> dict[str, Any] | None:
+    user_id = cherrypy.session.get("user_id")
     if not user_id:
         return None
     return auth_store.get_user_by_id(int(user_id))
 
 
-def _redirect_to_login(message: str | None = None, error: str | None = None) -> RedirectResponse:
-    return RedirectResponse(_message_url("/login", message=message, error=error), status_code=303)
+def _redirect_to_login(message: str | None = None, error: str | None = None) -> None:
+    raise cherrypy.HTTPRedirect(
+        _message_url("/login", message=message, error=error),
+        status=303,
+    )
 
 
-def _redirect_to_dashboard(message: str | None = None) -> RedirectResponse:
-    return RedirectResponse(_message_url("/dashboard", message=message), status_code=303)
+def _redirect_to_dashboard(message: str | None = None) -> None:
+    raise cherrypy.HTTPRedirect(
+        _message_url("/dashboard", message=message),
+        status=303,
+    )
 
 
-def _require_logged_in_user(request: Request) -> dict[str, Any] | RedirectResponse:
-    current_user = _get_current_user(request)
+def _require_logged_in_user() -> dict[str, Any]:
+    current_user = _get_current_user()
     if current_user is None:
-        return _redirect_to_login()
+        _redirect_to_login()
     return current_user
 
 
-def _require_admin_user(request: Request) -> dict[str, Any] | RedirectResponse:
-    current_user = _get_current_user(request)
+def _require_admin_user() -> dict[str, Any]:
+    current_user = _get_current_user()
     if current_user is None:
-        return _redirect_to_login()
+        _redirect_to_login()
     if current_user.get("role") != "admin":
-        return _redirect_to_dashboard(message="Admin access required.")
+        _redirect_to_dashboard(message="Admin access required.")
     return current_user
+
+
+def _json_response(payload: Any, status: int = 200) -> bytes:
+    cherrypy.response.status = status
+    cherrypy.response.headers["Content-Type"] = "application/json; charset=utf-8"
+    return json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
+
+
+def _html_response(template_name: str, context: dict[str, Any], status: int = 200) -> bytes:
+    cherrypy.response.status = status
+    cherrypy.response.headers["Content-Type"] = "text/html; charset=utf-8"
+    return TEMPLATES.get_template(template_name).render(**context).encode("utf-8")
+
+
+def _run_async(coro):
+    return __import__("asyncio").run(coro)
+
+
+class DashboardHTTPError(Exception):
+    def __init__(self, status: int, detail: str):
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
 
 
 def _admin_context() -> dict[str, Any]:
@@ -240,36 +293,39 @@ def _normalize_policy_value(value: str) -> float:
     try:
         return float(value)
     except Exception as exc:
-        raise HTTPException(status_code=400, detail="Target value must be numeric.") from exc
+        raise DashboardHTTPError(400, "Target value must be numeric.") from exc
 
 
 async def _catalog_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
     service_urls = get_service_urls()
-    response = await app.state.http.post(f"{service_urls['catalog']}{path}", json=payload)
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        response = await client.post(f"{service_urls['catalog']}{path}", json=payload)
     response.raise_for_status()
     body = response.json()
     if isinstance(body, dict) and body.get("code", 1) != 0:
-        raise HTTPException(status_code=400, detail=body.get("msg", "Catalog request failed"))
+        raise DashboardHTTPError(400, body.get("msg", "Catalog request failed"))
     return body
 
 
 async def _catalog_delete(path: str) -> dict[str, Any]:
     service_urls = get_service_urls()
-    response = await app.state.http.delete(f"{service_urls['catalog']}{path}")
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        response = await client.delete(f"{service_urls['catalog']}{path}")
     response.raise_for_status()
     body = response.json()
     if isinstance(body, dict) and body.get("code", 1) != 0:
-        raise HTTPException(status_code=400, detail=body.get("msg", "Catalog request failed"))
+        raise DashboardHTTPError(400, body.get("msg", "Catalog request failed"))
     return body
 
 
 async def _catalog_put(path: str, payload: dict[str, Any]) -> dict[str, Any]:
     service_urls = get_service_urls()
-    response = await app.state.http.put(f"{service_urls['catalog']}{path}", json=payload)
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        response = await client.put(f"{service_urls['catalog']}{path}", json=payload)
     response.raise_for_status()
     body = response.json()
     if isinstance(body, dict) and body.get("code", 1) != 0:
-        raise HTTPException(status_code=400, detail=body.get("msg", "Catalog request failed"))
+        raise DashboardHTTPError(400, body.get("msg", "Catalog request failed"))
     return body
 
 
@@ -307,17 +363,15 @@ async def _management_data() -> dict[str, Any]:
     }
 
 
-def _render_login_context(request: Request, message: str | None = None, error: str | None = None) -> dict[str, Any]:
+def _render_login_context(message: str | None = None, error: str | None = None) -> dict[str, Any]:
     return {
-        "request": request,
         "message": message,
         "error": error,
     }
 
 
-def _render_register_context(request: Request, message: str | None = None, error: str | None = None) -> dict[str, Any]:
+def _render_register_context(message: str | None = None, error: str | None = None) -> dict[str, Any]:
     return {
-        "request": request,
         "message": message,
         "error": error,
         "admins": auth_store.list_admins(),
@@ -809,7 +863,7 @@ async def _collect_snapshot(room_id: str) -> dict[str, Any]:
 def _authorize_admin(password: str) -> None:
     _reload_runtime_env()
     if password != os.getenv("ADMIN_PASSWORD", ADMIN_PASSWORD):
-        raise HTTPException(status_code=401, detail="Invalid admin password")
+        raise DashboardHTTPError(401, "Invalid admin password")
 
 
 def _apply_env_updates(values: dict[str, str | None]) -> list[str]:
@@ -832,24 +886,24 @@ def _apply_env_updates(values: dict[str, str | None]) -> list[str]:
     return sorted(updated_keys)
 
 
-@app.get("/health")
+@route_registry.get("/health")
 def health():
     return {"status": "ok", "service": "dashboard_service"}
 
 
-@app.get("/login", response_class=HTMLResponse)
+@route_registry.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request, message: str | None = None, error: str | None = None):
-    if _get_current_user(request):
+    if _get_current_user():
         return _redirect_to_dashboard()
-    context = _render_login_context(request, message=message, error=error)
+    context = _render_login_context(message=message, error=error)
     return TEMPLATES.TemplateResponse(request=request, name="login.html", context=context)
 
 
-@app.post("/login")
+@route_registry.post("/login")
 async def login_submit(request: Request, username: str = Form(...), password: str = Form(...)):
     user = auth_store.authenticate_user(username.strip(), password)
     if user is None:
-        context = _render_login_context(request, error="Invalid username or password.")
+        context = _render_login_context(error="Invalid username or password.")
         return TEMPLATES.TemplateResponse(request=request, name="login.html", context=context, status_code=401)
 
     request.session["user_id"] = user["id"]
@@ -858,15 +912,15 @@ async def login_submit(request: Request, username: str = Form(...), password: st
     return _redirect_to_dashboard(message=f"Welcome, {user['username']}.")
 
 
-@app.get("/register", response_class=HTMLResponse)
+@route_registry.get("/register", response_class=HTMLResponse)
 async def register_page(request: Request, message: str | None = None, error: str | None = None):
-    if _get_current_user(request):
+    if _get_current_user():
         return _redirect_to_dashboard()
-    context = _render_register_context(request, message=message, error=error)
+    context = _render_register_context(message=message, error=error)
     return TEMPLATES.TemplateResponse(request=request, name="register.html", context=context)
 
 
-@app.post("/register")
+@route_registry.post("/register")
 async def register_submit(
     request: Request,
     username: str = Form(...),
@@ -875,37 +929,37 @@ async def register_submit(
 ):
     admin_user = auth_store.get_user_by_username(admin_username.strip())
     if admin_user is None or admin_user.get("role") != "admin" or not admin_user.get("is_active"):
-        context = _render_register_context(request, error="Select a valid active admin.")
+        context = _render_register_context(error="Select a valid active admin.")
         return TEMPLATES.TemplateResponse(request=request, name="register.html", context=context, status_code=400)
 
     try:
         auth_store.create_user(username.strip(), password, int(admin_user["id"]))
     except ValueError as exc:
-        context = _render_register_context(request, error=str(exc))
+        context = _render_register_context(error=str(exc))
         return TEMPLATES.TemplateResponse(request=request, name="register.html", context=context, status_code=400)
 
     return _redirect_to_login(message="Account created. You can log in now.")
 
 
-@app.get("/logout")
+@route_registry.get("/logout")
 async def logout(request: Request):
     request.session.clear()
     return _redirect_to_login(message="You have been logged out.")
 
 
-@app.get("/api/snapshot")
+@route_registry.get("/api/snapshot")
 async def snapshot(room_id: str | None = None):
     room_id = room_id or get_default_room_id()
     return JSONResponse(await _collect_snapshot(room_id))
 
 
-@app.get("/api/thingspeak-rooms")
+@route_registry.get("/api/thingspeak-rooms")
 async def thingspeak_rooms():
     rooms = _load_thingspeak_rooms(get_default_room_id())
     return JSONResponse({"count": len(rooms), "rooms": rooms})
 
 
-@app.get("/api/thingspeak-rooms/{room_id}/telemetry")
+@route_registry.get("/api/thingspeak-rooms/{room_id}/telemetry")
 async def thingspeak_room_telemetry(room_id: str):
     _reload_runtime_env()
     service_urls = get_service_urls()
@@ -914,11 +968,9 @@ async def thingspeak_room_telemetry(room_id: str):
     return JSONResponse({"room_id": room_id, "rooms": enriched})
 
 
-@app.get("/dashboard", response_class=HTMLResponse)
+@route_registry.get("/dashboard", response_class=HTMLResponse)
 async def dashboard(request: Request, room_id: str | None = None, message: str | None = None):
-    current_user = _require_logged_in_user(request)
-    if isinstance(current_user, RedirectResponse):
-        return current_user
+    current_user = _require_logged_in_user()
 
     if not room_id:
         # Fall back to the first catalog room when the default one was deleted.
@@ -937,11 +989,9 @@ async def dashboard(request: Request, room_id: str | None = None, message: str |
     return TEMPLATES.TemplateResponse(request=request, name="index.html", context=context)
 
 
-@app.get("/admin/env", response_class=HTMLResponse)
+@route_registry.get("/admin/env", response_class=HTMLResponse)
 async def admin_env(request: Request, message: str | None = None, error: str | None = None):
-    current_user = _require_admin_user(request)
-    if isinstance(current_user, RedirectResponse):
-        return current_user
+    current_user = _require_admin_user()
 
     context = _admin_context()
     context.update(
@@ -955,11 +1005,9 @@ async def admin_env(request: Request, message: str | None = None, error: str | N
     return TEMPLATES.TemplateResponse(request=request, name="admin_env.html", context=context)
 
 
-@app.get("/admin/management", response_class=HTMLResponse)
+@route_registry.get("/admin/management", response_class=HTMLResponse)
 async def admin_management(request: Request, message: str | None = None, error: str | None = None):
-    current_user = _require_admin_user(request)
-    if isinstance(current_user, RedirectResponse):
-        return current_user
+    current_user = _require_admin_user()
 
     context = await _management_data()
     context.update(
@@ -972,18 +1020,16 @@ async def admin_management(request: Request, message: str | None = None, error: 
     return TEMPLATES.TemplateResponse(request=request, name="admin_management.html", context=context)
 
 
-@app.post("/admin/env")
+@route_registry.post("/admin/env")
 async def update_admin_env(request: Request, payload: AdminEnvUpdate):
-    current_user = _require_admin_user(request)
-    if isinstance(current_user, RedirectResponse):
-        return current_user
+    current_user = _require_admin_user()
 
     _authorize_admin(payload.password)
     updated_keys = _apply_env_updates(payload.values)
     return {"status": "ok", "updated": updated_keys, "dotenv_path": str(ROOT_DOTENV_PATH)}
 
 
-@app.post("/admin/targets/create")
+@route_registry.post("/admin/targets/create")
 async def admin_create_target(
     request: Request,
     room_id: str = Form(...),
@@ -995,9 +1041,7 @@ async def admin_create_target(
     priority: int = Form(1),
     policy_id: str | None = Form(None),
 ):
-    current_user = _require_admin_user(request)
-    if isinstance(current_user, RedirectResponse):
-        return current_user
+    current_user = _require_admin_user()
 
     room_value = room_id.strip() or get_default_room_id()
     metric_value = metric.strip().lower()
@@ -1024,7 +1068,7 @@ async def admin_create_target(
 
     try:
         await _catalog_post("/policies", payload)
-    except HTTPException as exc:
+    except DashboardHTTPError as exc:
         return RedirectResponse(_message_url("/admin/env", error=str(exc.detail)), status_code=303)
     except Exception as exc:
         return RedirectResponse(_message_url("/admin/env", error=f"Unable to save target: {exc}"), status_code=303)
@@ -1032,15 +1076,13 @@ async def admin_create_target(
     return RedirectResponse(_message_url("/admin/env", message="Target saved."), status_code=303)
 
 
-@app.post("/admin/targets/{policy_id}/delete")
+@route_registry.post("/admin/targets/{policy_id}/delete")
 async def admin_delete_target(request: Request, policy_id: str):
-    current_user = _require_admin_user(request)
-    if isinstance(current_user, RedirectResponse):
-        return current_user
+    current_user = _require_admin_user()
 
     try:
         await _catalog_delete(f"/policies/{policy_id}")
-    except HTTPException as exc:
+    except DashboardHTTPError as exc:
         return RedirectResponse(_message_url("/admin/env", error=str(exc.detail)), status_code=303)
     except Exception as exc:
         return RedirectResponse(_message_url("/admin/env", error=f"Unable to delete target: {exc}"), status_code=303)
@@ -1048,7 +1090,7 @@ async def admin_delete_target(request: Request, policy_id: str):
     return RedirectResponse(_message_url("/admin/env", message="Target deleted."), status_code=303)
 
 
-@app.post("/admin/management/rooms/create")
+@route_registry.post("/admin/management/rooms/create")
 async def admin_create_room(
     request: Request,
     room_id: str = Form(...),
@@ -1057,9 +1099,7 @@ async def admin_create_room(
     schedule_start: str = Form("08:00"),
     schedule_end: str = Form("23:00"),
 ):
-    current_user = _require_admin_user(request)
-    if isinstance(current_user, RedirectResponse):
-        return current_user
+    current_user = _require_admin_user()
     payload = {
         "room_id": room_id.strip(),
         "device_ids": _csv_values(device_ids),
@@ -1075,7 +1115,7 @@ async def admin_create_room(
     return RedirectResponse(_message_url("/admin/management", message=message), status_code=303)
 
 
-@app.post("/admin/management/rooms/{room_id}/update")
+@route_registry.post("/admin/management/rooms/{room_id}/update")
 async def admin_update_room(
     request: Request,
     room_id: str,
@@ -1084,9 +1124,7 @@ async def admin_update_room(
     schedule_start: str = Form("08:00"),
     schedule_end: str = Form("23:00"),
 ):
-    current_user = _require_admin_user(request)
-    if isinstance(current_user, RedirectResponse):
-        return current_user
+    current_user = _require_admin_user()
     payload = {
         "device_ids": _csv_values(device_ids),
         "energy_mode": energy_mode.strip().upper(),
@@ -1099,11 +1137,9 @@ async def admin_update_room(
     return RedirectResponse(_message_url("/admin/management", message=f"Room {room_id} updated."), status_code=303)
 
 
-@app.post("/admin/management/rooms/{room_id}/delete")
+@route_registry.post("/admin/management/rooms/{room_id}/delete")
 async def admin_delete_room(request: Request, room_id: str):
-    current_user = _require_admin_user(request)
-    if isinstance(current_user, RedirectResponse):
-        return current_user
+    current_user = _require_admin_user()
     try:
         await _catalog_delete(f"/rooms/{room_id}")
     except Exception as exc:
@@ -1111,7 +1147,7 @@ async def admin_delete_room(request: Request, room_id: str):
     return RedirectResponse(_message_url("/admin/management", message=f"Room {room_id} deleted."), status_code=303)
 
 
-@app.post("/admin/management/devices/{device_id}/update")
+@route_registry.post("/admin/management/devices/{device_id}/update")
 async def admin_update_device(
     request: Request,
     device_id: str,
@@ -1121,9 +1157,7 @@ async def admin_update_device(
     room_id: str = Form(...),
     unit: str = Form(""),
 ):
-    current_user = _require_admin_user(request)
-    if isinstance(current_user, RedirectResponse):
-        return current_user
+    current_user = _require_admin_user()
     payload = {
         "key": device_id,
         "name": name.strip(),
@@ -1139,7 +1173,7 @@ async def admin_update_device(
     return RedirectResponse(_message_url("/admin/management", message=f"Device {device_id} updated."), status_code=303)
 
 
-@app.post("/admin/management/policies/create")
+@route_registry.post("/admin/management/policies/create")
 async def admin_management_create_policy(
     request: Request,
     room_id: str = Form(...),
@@ -1151,9 +1185,7 @@ async def admin_management_create_policy(
     priority: int = Form(1),
     policy_id: str | None = Form(None),
 ):
-    current_user = _require_admin_user(request)
-    if isinstance(current_user, RedirectResponse):
-        return current_user
+    current_user = _require_admin_user()
     if operator not in ALLOWED_POLICY_OPERATORS:
         return RedirectResponse(_message_url("/admin/management", error="Unsupported policy operator."), status_code=303)
     threshold = _normalize_policy_value(value)
@@ -1174,7 +1206,7 @@ async def admin_management_create_policy(
     return RedirectResponse(_message_url("/admin/management", message="Policy created."), status_code=303)
 
 
-@app.post("/admin/management/policies/{policy_id}/update")
+@route_registry.post("/admin/management/policies/{policy_id}/update")
 async def admin_update_policy(
     request: Request,
     policy_id: str,
@@ -1185,9 +1217,7 @@ async def admin_update_policy(
     target_state: str = Form(...),
     priority: int = Form(1),
 ):
-    current_user = _require_admin_user(request)
-    if isinstance(current_user, RedirectResponse):
-        return current_user
+    current_user = _require_admin_user()
     if operator not in ALLOWED_POLICY_OPERATORS:
         return RedirectResponse(_message_url("/admin/management", error="Unsupported policy operator."), status_code=303)
     payload = {
@@ -1205,11 +1235,9 @@ async def admin_update_policy(
     return RedirectResponse(_message_url("/admin/management", message=f"Policy {policy_id} updated."), status_code=303)
 
 
-@app.post("/admin/management/policies/{policy_id}/delete")
+@route_registry.post("/admin/management/policies/{policy_id}/delete")
 async def admin_management_delete_policy(request: Request, policy_id: str):
-    current_user = _require_admin_user(request)
-    if isinstance(current_user, RedirectResponse):
-        return current_user
+    current_user = _require_admin_user()
     try:
         await _catalog_delete(f"/policies/{policy_id}")
     except Exception as exc:
@@ -1217,11 +1245,9 @@ async def admin_management_delete_policy(request: Request, policy_id: str):
     return RedirectResponse(_message_url("/admin/management", message=f"Policy {policy_id} deleted."), status_code=303)
 
 
-@app.post("/admin/users/create")
+@route_registry.post("/admin/users/create")
 async def admin_create_user(request: Request, username: str = Form(...), password: str = Form(...)):
-    current_user = _require_admin_user(request)
-    if isinstance(current_user, RedirectResponse):
-        return current_user
+    current_user = _require_admin_user()
 
     try:
         auth_store.create_user(username.strip(), password, int(current_user["id"]))
@@ -1234,11 +1260,9 @@ async def admin_create_user(request: Request, username: str = Form(...), passwor
     return RedirectResponse(_message_url("/admin/env", message="User created."), status_code=303)
 
 
-@app.post("/admin/users/{user_id}/toggle")
+@route_registry.post("/admin/users/{user_id}/toggle")
 async def admin_toggle_user(request: Request, user_id: int, enabled: str = Form(...)):
-    current_user = _require_admin_user(request)
-    if isinstance(current_user, RedirectResponse):
-        return current_user
+    current_user = _require_admin_user()
 
     target_enabled = enabled.lower() in {"1", "true", "yes", "on"}
     try:
@@ -1253,12 +1277,9 @@ async def admin_toggle_user(request: Request, user_id: int, enabled: str = Form(
     return RedirectResponse(_message_url("/admin/env", message=f"User {action}."), status_code=303)
 
 
-@app.post("/admin/users/{user_id}/delete")
+@route_registry.post("/admin/users/{user_id}/delete")
 async def admin_delete_user(request: Request, user_id: int):
-    current_user = _require_admin_user(request)
-    if isinstance(current_user, RedirectResponse):
-        return current_user
-
+    current_user = _require_admin_user()
     try:
         auth_store.delete_user(user_id, admin_id=int(current_user["id"]))
     except ValueError as exc:
@@ -1270,12 +1291,127 @@ async def admin_delete_user(request: Request, user_id: int):
     return RedirectResponse(_message_url("/admin/env", message="User deleted."), status_code=303)
 
 
-@app.get("/", response_class=HTMLResponse)
+@route_registry.get("/", response_class=HTMLResponse)
 async def index(request: Request):
-    if _get_current_user(request):
+    if _get_current_user():
         return _redirect_to_dashboard()
     return _redirect_to_login()
 
 
+def _read_json_body() -> dict[str, Any]:
+    raw = cherrypy.request.body.read()
+    if not raw:
+        return {}
+    return json.loads(raw.decode("utf-8"))
+
+
+def _form_params(params: dict[str, Any]) -> dict[str, Any]:
+    parsed = dict(params)
+    if "priority" in parsed:
+        parsed["priority"] = int(parsed["priority"])
+    if "user_id" in parsed:
+        parsed["user_id"] = int(parsed["user_id"])
+    return parsed
+
+
+def _dispatch(path: str, method: str, params: dict[str, Any]) -> bytes:
+    request = Request()
+    form = _form_params(params)
+
+    if path == "/" and method == "GET":
+        return _run_async(index(request))
+    if path == "/health" and method == "GET":
+        return health()
+    if path == "/login":
+        if method == "GET":
+            return _run_async(login_page(request, **form))
+        if method == "POST":
+            return _run_async(login_submit(request, **form))
+    if path == "/register":
+        if method == "GET":
+            return _run_async(register_page(request, **form))
+        if method == "POST":
+            return _run_async(register_submit(request, **form))
+    if path == "/logout" and method == "GET":
+        return _run_async(logout(request))
+    if path == "/api/snapshot" and method == "GET":
+        return _run_async(snapshot(**form))
+    if path == "/api/thingspeak-rooms" and method == "GET":
+        return _run_async(thingspeak_rooms())
+    if path == "/dashboard" and method == "GET":
+        return _run_async(dashboard(request, **form))
+    if path == "/admin/env":
+        if method == "GET":
+            return _run_async(admin_env(request, **form))
+        if method == "POST":
+            return _run_async(update_admin_env(request, AdminEnvUpdate(_read_json_body())))
+    if path == "/admin/management" and method == "GET":
+        return _run_async(admin_management(request, **form))
+
+    parts = path.strip("/").split("/") if path != "/" else []
+    if method == "POST" and parts == ["admin", "targets", "create"]:
+        return _run_async(admin_create_target(request, **form))
+    if method == "POST" and len(parts) == 4 and parts[:2] == ["admin", "targets"] and parts[3] == "delete":
+        return _run_async(admin_delete_target(request, policy_id=parts[2]))
+    if method == "POST" and parts == ["admin", "management", "rooms", "create"]:
+        return _run_async(admin_create_room(request, **form))
+    if method == "POST" and len(parts) == 5 and parts[:3] == ["admin", "management", "rooms"] and parts[4] == "update":
+        return _run_async(admin_update_room(request, room_id=parts[3], **form))
+    if method == "POST" and len(parts) == 5 and parts[:3] == ["admin", "management", "rooms"] and parts[4] == "delete":
+        return _run_async(admin_delete_room(request, room_id=parts[3]))
+    if method == "POST" and len(parts) == 5 and parts[:3] == ["admin", "management", "devices"] and parts[4] == "update":
+        return _run_async(admin_update_device(request, device_id=parts[3], **form))
+    if method == "POST" and parts == ["admin", "management", "policies", "create"]:
+        return _run_async(admin_management_create_policy(request, **form))
+    if method == "POST" and len(parts) == 5 and parts[:3] == ["admin", "management", "policies"] and parts[4] == "update":
+        return _run_async(admin_update_policy(request, policy_id=parts[3], **form))
+    if method == "POST" and len(parts) == 5 and parts[:3] == ["admin", "management", "policies"] and parts[4] == "delete":
+        return _run_async(admin_management_delete_policy(request, policy_id=parts[3]))
+    if method == "POST" and parts == ["admin", "users", "create"]:
+        return _run_async(admin_create_user(request, **form))
+    if method == "POST" and len(parts) == 4 and parts[:2] == ["admin", "users"] and parts[3] == "toggle":
+        return _run_async(admin_toggle_user(request, user_id=parts[2], **form))
+    if method == "POST" and len(parts) == 4 and parts[:2] == ["admin", "users"] and parts[3] == "delete":
+        return _run_async(admin_delete_user(request, user_id=parts[2]))
+    if method == "GET" and len(parts) == 4 and parts[:2] == ["api", "thingspeak-rooms"] and parts[3] == "telemetry":
+        return _run_async(thingspeak_room_telemetry(parts[2]))
+
+    raise cherrypy.HTTPError(404, "Not found")
+
+
+class DashboardController:
+    @cherrypy.expose
+    def default(self, *parts: str, **params: Any) -> bytes:
+        path = "/" + "/".join(parts)
+        try:
+            return _dispatch(path, cherrypy.request.method, params)
+        except DashboardHTTPError as exc:
+            return _json_response({"detail": exc.detail}, exc.status)
+        except cherrypy.HTTPRedirect:
+            raise
+        except cherrypy.HTTPError:
+            raise
+        except Exception:
+            LOGGER.exception("Unhandled dashboard request error")
+            raise cherrypy.HTTPError(500, "Internal server error")
+
+
 if __name__ == "__main__":
-    uvicorn.run("main:app", host="0.0.0.0", port=8501, reload=False)
+    cherrypy.config.update(
+        {
+            "server.socket_host": "0.0.0.0",
+            "server.socket_port": 8501,
+        }
+    )
+    cherrypy.quickstart(
+        DashboardController(),
+        "/",
+        {
+            "/": {
+                "tools.sessions.on": True,
+                "tools.sessions.storage_type": "ram",
+                "tools.sessions.timeout": 60,
+                "tools.sessions.httponly": True,
+            }
+        },
+    )

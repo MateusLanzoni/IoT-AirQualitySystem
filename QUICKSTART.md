@@ -161,7 +161,7 @@ cd decision_service
 **Terminal 6 - Dashboard**
 ```bash
 cd dashboard_service
-..\..\.\venv\Scripts\python.exe -m uvicorn main:app --host 0.0.0.0 --port 8501
+..\..\.\venv\Scripts\python.exe main.py
 ```
 
 **Terminal 7 - Telegram Notifier** (optional)
