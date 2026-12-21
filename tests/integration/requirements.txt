@@ -1,0 +1,5 @@
+# Host-side requirements for the integration test harness only.
+paho-mqtt==1.6.1
+aiomqtt==2.3.0
+pydantic>=2.0.0,<3.0.0
+requests>=2.32,<3.0

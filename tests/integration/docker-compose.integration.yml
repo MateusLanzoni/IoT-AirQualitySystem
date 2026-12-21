@@ -1,0 +1,38 @@
+# Overlay used only by tests/integration/support.py.
+# The project name and host ports are supplied by the test process.
+services:
+  mosquitto:
+    container_name: null
+    ports:
+      - "${INTEGRATION_MQTT_PORT}:1883"
+
+  sensor-service:
+    container_name: null
+
+  adaptor-service:
+    container_name: null
+    ports:
+      - "${INTEGRATION_ADAPTOR_PORT}:8000"
+
+  dashboard-service:
+    container_name: null
+    ports:
+      - "${INTEGRATION_DASHBOARD_PORT}:8501"
+
+  decision-service:
+    container_name: null
+    ports:
+      - "${INTEGRATION_DECISION_PORT}:8002"
+
+  catalog-service:
+    container_name: null
+    ports:
+      - "${INTEGRATION_CATALOG_PORT}:8001"
+
+  prediction-service:
+    container_name: null
+    ports:
+      - "${INTEGRATION_PREDICTION_PORT}:8003"
+
+  telegram-notifier:
+    container_name: null

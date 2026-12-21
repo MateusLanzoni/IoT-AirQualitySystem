@@ -38,8 +38,6 @@ class Settings(BaseSettings):
     request_timeout_seconds: float = 10.0
 
     model_config = SettingsConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
         extra="ignore",
         protected_namespaces=("settings_",),
     )

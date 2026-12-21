@@ -1,4 +1,4 @@
-"""CherryPy HTTP interface. Run ``python -m app.main`` from services/prediction."""
+"""CherryPy HTTP interface. Run ``python -m app.main`` from prediction_service."""
 
 import json
 

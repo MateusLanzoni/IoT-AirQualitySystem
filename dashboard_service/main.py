@@ -23,7 +23,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 import auth_store
-from env_loader import load_env_file, parse_env_file, write_env_file
+from env_loader import parse_env_file, write_env_file
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TEMPLATES = Jinja2Templates(directory=os.path.join(BASE_DIR, "templates"))
@@ -31,7 +31,6 @@ TEMPLATES = Jinja2Templates(directory=os.path.join(BASE_DIR, "templates"))
 ROOT_DOTENV_PATH = Path(
     os.getenv("ROOT_ENV_PATH", str(ROOT_DIR / ".env"))
 )
-load_env_file(ROOT_DOTENV_PATH, overwrite=True)
 
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "password")
 SESSION_SECRET_KEY = os.getenv("SESSION_SECRET_KEY", "airguard-dev-session-secret")
@@ -160,7 +159,9 @@ async def _fetch_json(url: str) -> dict[str, Any] | list[Any] | None:
 
 
 def _reload_runtime_env() -> None:
-    load_env_file(ROOT_DOTENV_PATH, overwrite=True)
+    # Runtime variables are injected by Docker Compose.  The dotenv file is
+    # retained only for the existing admin configuration editor.
+    return None
 
 
 def _sync_admin_password_if_needed(updated_keys: list[str]) -> None:

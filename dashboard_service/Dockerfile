@@ -1,12 +1,16 @@
-FROM python:3.12-slim
+FROM python:3.11-slim
 
 WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 
-COPY dashboard_service/requirements.txt requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt /app/requirements.txt
+COPY dashboard_service/requirements.txt /app/dashboard_service/requirements.txt
+
+RUN pip install --no-cache-dir \
+    -r /app/requirements.txt \
+    -r /app/dashboard_service/requirements.txt
 
 COPY env_loader.py .
 COPY dashboard_service/auth_store.py auth_store.py

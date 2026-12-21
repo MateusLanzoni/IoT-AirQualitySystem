@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import threading
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from components.adaptor.api import AdaptorAPI
 from components.adaptor.egress_to_tspeak import start_egress
 from components.adaptor.ingress_client import start_ingress
 from components.registry.registry_client import CatalogRegistry
-from env_loader import expand_env_values, load_env_file
+from env_loader import expand_env_values
 
 logging.basicConfig(
     level=logging.DEBUG,
@@ -21,8 +22,8 @@ logger = logging.getLogger(__name__)
 
 def load_config() -> dict:
     """Load configuration from config.yaml."""
-    load_env_file(Path(__file__).resolve().parent / ".env")
-    with open("components/adaptor/config.yaml", "r") as f:
+    config_path = Path(__file__).resolve().parent / "components" / "adaptor" / "config.yaml"
+    with config_path.open("r", encoding="utf-8") as f:
         return expand_env_values(yaml.safe_load(f))
 
 
@@ -46,8 +47,8 @@ class BackgroundTaskManager:
         self._tasks.append(
             asyncio.run_coroutine_threadsafe(
                 start_ingress(
-                    broker_host="mosquitto",
-                    port=1883,
+                    broker_host=os.getenv("MQTT_BROKER", "localhost"),
+                    port=int(os.getenv("MQTT_PORT", "1883")),
                     topic_to_subscribe=["airguard/#", "sensor/#", "actuator/#"],
                 ),
                 self._loop,

@@ -16,7 +16,7 @@ It fetches indoor history from the ThingSpeak Adapter and outdoor AQI for Torino
 ## Run Locally
 
 ```bash
-cd services/prediction
+cd prediction_service
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt

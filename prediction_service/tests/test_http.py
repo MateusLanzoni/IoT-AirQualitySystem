@@ -26,6 +26,7 @@ import numpy as np
 from app.training import train_model_from_csv
 
 
+
 SERVICE_DIR = Path(__file__).resolve().parents[1]
 METRICS = {"temperature", "humidity", "co2", "pm25"}
 HISTORY = [

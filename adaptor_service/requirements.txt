@@ -1,0 +1,3 @@
+# Adaptor-only MQTT client. Kept out of root requirements because aiomqtt 2.x
+# requires a newer Paho line than the Decision and Telegram services.
+aiomqtt==2.3.0

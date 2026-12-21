@@ -2,9 +2,12 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-COPY catalog_service/requirements.txt requirements.txt
-# COPY env_loader.py .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt /app/requirements.txt
+COPY catalog_service/requirements.txt /app/catalog_service/requirements.txt
+
+RUN pip install --no-cache-dir \
+    -r /app/requirements.txt \
+    -r /app/catalog_service/requirements.txt
 
 COPY catalog_service/ .
 

@@ -3,7 +3,8 @@
 ## Prerequisites
 
 - **Git** installed
-- **Docker & Docker Compose** (for containerized setup) OR **Python 3.11+** (for local setup)
+- **Docker & Docker Compose** (required for the complete stack)
+- **Python 3.11+** only for running tests locally in an isolated virtual environment
 - **MQTT Broker** (Mosquitto, included in docker-compose)
 - **Telegram Bot** (optional, for alerts)
 
@@ -20,7 +21,7 @@ cd IoT-AirQualitySystem
 ### Step 2: Create Environment File
 Create a `.env` file in the project root:
 ```bash
-cp .env.example .env  # if template exists, or create manually
+cp .env.example .env
 ```
 
 Or manually create `.env`:
@@ -92,7 +93,9 @@ docker-compose down
 
 ---
 
-## Option 2: Local Setup (Python)
+## Option 2: Local Test Environment (Python)
+
+Docker Compose is the supported way to start the complete project. Use this option only to run tests or inspect an individual service locally; do not use it as a substitute for the Compose deployment.
 
 ### Step 1: Clone Repository
 ```bash
@@ -111,15 +114,16 @@ python3 -m venv .venv
 source .venv/bin/activate
 ```
 
-### Step 3: Install Dependencies
+### Step 3: Install Test/Service Dependencies
 ```bash
 pip install -r requirements.txt
+pip install -r services/prediction/requirements.txt
 ```
 
 ### Step 4: Create `.env` File
 Same as Option 1 (see above)
 
-### Step 5: Start MQTT Broker Separately
+### Step 5: Optional Broker for Focused Local Tests
 ```bash
 # If you have Mosquitto installed locally
 mosquitto -c mosquitto/config/mosquitto.conf
@@ -128,12 +132,12 @@ mosquitto -c mosquitto/config/mosquitto.conf
 docker run -d -p 1883:1883 -p 9001:9001 --name mosquitto eclipse-mosquitto:2.0
 ```
 
-### Step 6: Start Each Service
+### Step 6: Focused Service Entry Points
 
 **Terminal 1 - Catalog Service**
 ```bash
 cd catalog_service
-..\.\venv\Scripts\python.exe -m uvicorn main:app --host 0.0.0.0 --port 8001
+python main.py  # from catalog_service; CherryPy on port 8001
 ```
 
 **Terminal 2 - Adaptor Service**
@@ -149,13 +153,13 @@ python main_sensor.py
 **Terminal 4 - Prediction Service**
 ```bash
 cd services/prediction
-..\..\.\venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8003
+python -m app.main  # from services/prediction; CherryPy on port 8003
 ```
 
 **Terminal 5 - Decision Service**
 ```bash
 cd decision_service
-..\..\.\venv\Scripts\python.exe -m uvicorn main:app --host 0.0.0.0 --port 8002
+python main.py  # from decision_service; CherryPy on port 8002
 ```
 
 **Terminal 6 - Dashboard**

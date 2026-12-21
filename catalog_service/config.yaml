@@ -40,7 +40,7 @@ thingspeak:
         device_id: fan_1
         name: fan_1
   # api_key: "${THINGSPEAK_READ_API_KEY}"
-  api_key: OBMYFNLPN32TL6ZD
+  api_key: "${THINGSPEAK_READ_API_KEY}"
   results: 1
 
 
